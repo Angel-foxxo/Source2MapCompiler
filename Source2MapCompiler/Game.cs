@@ -46,6 +46,12 @@ internal static class Games
         new(Game.SteamVR, "SteamVR", ["vr.exe", "steamtours.exe"], true),
     ];
 
+    // written the Bimbows way
+    private static string NativePath(string folder)
+    {
+        return folder.Replace('\\', Path.DirectorySeparatorChar);
+    }
+
     public static IEnumerable<string> Executables => All.SelectMany(g => g.Executables);
 
     public static bool IsLegacy(this Game game)
@@ -67,7 +73,7 @@ internal static class Games
         return
         [
             .. GameFolderLocator.FindAllSteamGames()
-                .SelectMany(app => All.Select(g => g.Folder).Distinct().Select(folder => Path.Combine(app.GamePath, folder)))
+                .SelectMany(app => All.Select(g => g.Folder).Distinct().Select(folder => Path.Combine(app.GamePath, NativePath(folder))))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Select(folder => Find(folder) is { } info ? new InstalledGame(info, folder) : null)
                 .OfType<InstalledGame>()

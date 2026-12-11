@@ -23,9 +23,21 @@ env:
 
 jobs:
   build:
-    name: windows-latest
-    # resourcecompiler only runs on Windows, so the app is only built for it
-    runs-on: windows-latest
+    name: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # each platform builds on its own runner
+        include:
+        - os: windows-latest
+          platform: windows-x64
+          output: Source2MapCompiler/bin/Release/win-x64/publish
+        - os: ubuntu-latest
+          platform: linux-x64
+          output: artifacts/Source2MapCompiler-linux-x64.AppImage
+
+    runs-on: ${{ matrix.os }}
 
     steps:
     - uses: actions/checkout@v7
@@ -35,10 +47,15 @@ jobs:
       run: dotnet build --configuration Release Source2MapCompiler.slnx
 
     - name: Publish Source2MapCompiler
+      if: matrix.os == 'windows-latest'
       run: dotnet publish --configuration Release --runtime win-x64 Source2MapCompiler/Source2MapCompiler.csproj
+
+    - name: Build AppImage
+      if: matrix.os == 'ubuntu-latest'
+      uses: ./.github/actions/build-appimage
 
     - name: Upload Source2MapCompiler
       uses: actions/upload-artifact@v7
       with:
-        name: Source2MapCompiler-windows-x64
-        path: Source2MapCompiler/bin/Release/win-x64/publish
+        name: Source2MapCompiler-${{ matrix.platform }}
+        path: ${{ matrix.output }}

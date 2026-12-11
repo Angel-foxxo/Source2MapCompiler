@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Text;
 using System.IO;
 using System.Linq;
+using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Avalonia;
@@ -68,6 +69,14 @@ public partial class MainWindow : Window
     private CompileProgress? progress;
     private Stopwatch progressClock = new();
     private string unfinishedLine = "";
+
+    // list of the maps to be compiled... hidden if only one
+    private string[] listedMaps = [];
+    private int shownMap = 1;
+
+    // what the running compile was started with, for the post compile task
+    private string compilingMap = "";
+    private string compilingOutput = "";
 
     // the reader ends the line it was printing and starts the next at once, so the log takes both at once too
     private readonly System.Threading.Lock logLock = new();
@@ -133,6 +142,19 @@ public partial class MainWindow : Window
             {
                 lightmapPreview?.Dispose();
                 resourceMonitor?.Dispose();
+            }
+
+            // Windows ends the compile with the app through its job obj. proton processes are started by each other so vrad goes with it
+            if (!OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    process?.Kill(entireProcessTree: true);
+                }
+                catch (Exception exception) when (exception is Win32Exception or InvalidOperationException)
+                {
+                    //it doid on its own
+                }
             }
         };
     }
@@ -250,6 +272,38 @@ public partial class MainWindow : Window
         return Path.GetExtension(path)?.Equals(".txt", StringComparison.OrdinalIgnoreCase) == true;
     }
 
+    // get the maps in a maplist
+    private static string[] ReadListedMaps(string list)
+    {
+        try
+        {
+            return MapList.Read(list);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    // text next to the progress bar eg: "2 of 13 (pawsome_map2)"
+    private string ListProgressText()
+    {
+        if (listedMaps.Length < 2)
+        {
+            return "";
+        }
+
+        var text = $"{shownMap} of {listedMaps.Length}";
+
+        // just in case
+        if (shownMap <= listedMaps.Length)
+        {
+            text += $" ({Path.GetFileNameWithoutExtension(listedMaps[shownMap - 1])})";
+        }
+
+        return text;
+    }
+
     private bool IsCompiling()
     {
         return compileTask is { IsCompleted: false };
@@ -278,6 +332,11 @@ public partial class MainWindow : Window
             await MessageDialog.ShowAsync(this, MessageKind.Danger, "Source2 Map Compiler", "No .vmap is specified.");
             return;
         }
+        if (IsTextFile(mappath) && !mapListEntries.Any(map => map.Enabled))
+        {
+            await MessageDialog.ShowAsync(this, MessageKind.Warning, "Source2 Map Compiler", "Every map in the map list is turned off...");
+            return;
+        }
         button1.IsEnabled = false;
         arg = ArgumentBuilder() + string.Format(null, "\"{0}\"", outputpath);
         compileTask = ProcessThread();
@@ -295,20 +354,41 @@ public partial class MainWindow : Window
         var compiled = CompiledMapPath();
         var destination = moveFolder != null ? OutputMapPath() : null;
         var started = DateTime.UtcNow;
+        compilingMap = mappath ?? "";
+        compilingOutput = outputpath ?? "";
 
         var stopwatch = Stopwatch.StartNew();
         progress = new CompileProgress(new OptionValues(values, game), Vrad3Folder());
         progressClock = stopwatch;
+        listedMaps = IsTextFile(mappath) ? ReadListedMaps(mappath!) : [];
+        shownMap = 1;
+        mapProgressLabel.Text = "";
         compileBar.Value = 0;
         compileBar.IsVisible = true;
+        // resourcecompiler has the list it was given.. changing it past that would make the progress expect wrong data
+        mapListCard.IsEnabled = false;
         int exitCode;
 
         process = new Process();
 
         try
         {
-            process.StartInfo.FileName = resourcecompiler;
-            process.StartInfo.Arguments = arg;
+            if (OperatingSystem.IsLinux())
+            {
+                if (ProtonStartInfo() is not { } proton)
+                {
+                    statusLabel.Text = "Compile failed to start";
+                    return;
+                }
+
+                process.StartInfo = proton;
+            }
+            else
+            {
+                process.StartInfo.FileName = resourcecompiler;
+                process.StartInfo.Arguments = arg;
+            }
+
             process.StartInfo.UseShellExecute = false;
             process.StartInfo.RedirectStandardOutput = true;
             process.StartInfo.RedirectStandardError = true;
@@ -317,7 +397,7 @@ public partial class MainWindow : Window
             //* Start process
 
             process.Start();
-            Log("(Source2MapCompiler) Compile started with parameters:\n " + resourcecompiler + " " + arg + "\nTime: " + DateTime.Now + "\n", LogKind.App);
+            Log("(Source2MapCompiler) Compile started with parameters:\n " + process.StartInfo.FileName + " " + process.StartInfo.Arguments + "\nTime: " + DateTime.Now + "\n", LogKind.App);
 
             if (OperatingSystem.IsWindows())
             {
@@ -358,6 +438,7 @@ public partial class MainWindow : Window
             button1.IsEnabled = true;
             progress = null;
             compileBar.IsVisible = false;
+            mapListCard.IsEnabled = true;
 
             if (OperatingSystem.IsWindows())
             {
@@ -378,6 +459,117 @@ public partial class MainWindow : Window
 
         Log("(Source2MapCompiler) Compile completed! - " + DateTime.Now + (exitCode == 0 ? "" : $" (exit code {exitCode})") + "\n", LogKind.App);
         statusLabel.Text = (exitCode == 0 ? "Compile completed" : $"Compile exited with code {exitCode}") + $" in {stopwatch.Elapsed:hh\\:mm\\:ss}";
+
+        if (exitCode == 0)
+        {
+            RunPostCompileTaskAtEnd(destination ?? compiled);
+        }
+    }
+
+    // Linux only
+    [SupportedOSPlatform("linux")]
+    private ProcessStartInfo? ProtonStartInfo()
+    {
+        var settings = LoadSettings();
+        var proton = settings?.ProtonPath ?? Proton.Default()?.Path;
+        var prefix = settings?.ProtonPrefix ?? Proton.DefaultPrefix(cs2dir!, game);
+        var steam = Proton.SteamFolder();
+
+        if (proton == null || !File.Exists(proton))
+        {
+            Log("(Source2MapCompiler) No Proton found to run resourcecompiler with\n", LogKind.Error);
+            return null;
+        }
+
+        if (prefix == null)
+        {
+            Log("(Source2MapCompiler) The games wine prefix isnt known\n", LogKind.Error);
+            return null;
+        }
+
+        if (steam == null)
+        {
+            Log("(Source2MapCompiler) Steam was not found\n", LogKind.Error);
+            return null;
+        }
+
+        if (!Proton.IsPrefixReady(prefix))
+        {
+            Log("(Source2MapCompiler) " + prefix + " isnt a Proton prefix yet.. you can usually fix it by starting the game once on steam\n", LogKind.Error);
+            return null;
+        }
+
+        string map;
+
+        try
+        {
+            map = Proton.WinePath(IsTextFile(compilingMap) ? Proton.WineMapList(compilingMap) : compilingMap);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Log("(Source2MapCompiler) Couldnt write the map list for Wine: " + exception.Message + "\n", LogKind.Error);
+            return null;
+        }
+
+        var arguments = CompileOptions.BuildArguments(values, game, map) + $"\"{Proton.WinePath(compilingOutput)}\" {Proton.RenderArguments}";
+        var setup = new ProtonSetup(proton, prefix, steam, settings?.ProtonEnvironment ?? Proton.DefaultEnvironment);
+
+        return Proton.StartInfo(setup, resourcecompiler!, arguments, game);
+    }
+
+    // a single map gets its own vpk.. a map list gets its last map
+    private void RunPostCompileTaskAtEnd(string? vpk)
+    {
+        if (IsTextFile(compilingMap))
+        {
+            RunPostCompileTaskForListed(CompileOptions.PostCompileTaskId, listedMaps.Length);
+        }
+        else
+        {
+            _ = RunPostCompileTask(CompileOptions.PostCompileTaskId, compilingMap, vpk ?? "", Path.GetFileNameWithoutExtension(compilingMap));
+        }
+    }
+
+    // runs a post compile step for a map of the map list, counting from 1
+    private void RunPostCompileTaskForListed(string optionId, int map)
+    {
+        // just in case
+        if (map < 1 || map > listedMaps.Length)
+        {
+            return;
+        }
+
+        var vmap = listedMaps[map - 1];
+        var vpk = CompiledPathFor(vmap, compilingOutput) ?? "";
+        _ = RunPostCompileTask(optionId, vmap, vpk, Path.GetFileNameWithoutExtension(vmap));
+    }
+
+    // runs a post compile step with its vars filled in.. its output goes into the log
+    private async Task RunPostCompileTask(string optionId, string vmap, string vpk, string mapName)
+    {
+        if (values.GetValueOrDefault(optionId) is not string task || PostCompileTask.StartInfo(task, vmap, vpk, mapName) is not { } info)
+        {
+            return;
+        }
+
+        Log("(Source2MapCompiler) Running post compile task: " + info.FileName + " " + string.Join(" ", info.ArgumentList) + "\n", LogKind.App);
+
+        using var taskProcess = new Process { StartInfo = info };
+        taskProcess.OutputDataReceived += (_, e) => { if (e.Data != null) pendingLines.Enqueue(new LogLine(e.Data, [])); };
+        taskProcess.ErrorDataReceived += (_, e) => { if (e.Data != null) pendingLines.Enqueue(LogLine.App(e.Data, LogKind.Error)); };
+
+        try
+        {
+            taskProcess.Start();
+            taskProcess.BeginOutputReadLine();
+            taskProcess.BeginErrorReadLine();
+            await taskProcess.WaitForExitAsync();
+            Log($"(Source2MapCompiler) Post compile task exited with code {taskProcess.ExitCode}\n", taskProcess.ExitCode == 0 ? LogKind.App : LogKind.Error);
+        }
+        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException)
+        {
+            Log("(Source2MapCompiler) Coulnt run the post compile task: " + exception.Message + "\n", LogKind.Error);
+        }
     }
 
     // Moves the map built to the folder picked for it. One that wasn't written by this compile is an older build, which isn't
@@ -499,11 +691,14 @@ public partial class MainWindow : Window
 
     private async void button3_Click(object? sender, RoutedEventArgs e)
     {
+        // Linux pickers only match patterns like *.exe
+        string[] patterns = OperatingSystem.IsWindows() ? [.. Games.Executables] : ["*.exe"];
+
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = "Select the game executable",
             AllowMultiple = false,
-            FileTypeFilter = [new FilePickerFileType("Executable Files") { Patterns = [.. Games.Executables] }],
+            FileTypeFilter = [new FilePickerFileType("Executable Files") { Patterns = patterns }],
         });
 
         if (files.Count > 0 && files[0].TryGetLocalPath() is { } file && Path.GetDirectoryName(file) is { } folder && Games.Find(folder) is { } info)
@@ -533,38 +728,11 @@ public partial class MainWindow : Window
             return;
         }
 
-        string[] addonDirectories = {
-            "csgo_addons",
-            "hlvr_addons",
-            "citadel_addons",
-            "dota_addons",
-            "testbed_addons",
-            "steamtours_addons"
-        };
-
-        // the folder of the map that's open, or else the game's addons
-        IStorageFolder? initialDirectory = Path.GetDirectoryName(mappath) is { } mapFolder && Directory.Exists(mapFolder)
-            ? await StorageProvider.TryGetFolderFromPathAsync(mapFolder)
-            : null;
-
-        if (initialDirectory == null)
-        {
-            foreach (string addonDir in addonDirectories)
-            {
-                string path = Path.Combine(Directory.GetParent(cs2dir)!.Parent!.Parent!.FullName, "content", addonDir);
-                if (Directory.Exists(path))
-                {
-                    initialDirectory = await StorageProvider.TryGetFolderFromPathAsync(path);
-                    break;
-                }
-            }
-        }
-
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = "Open .vmap",
             AllowMultiple = false,
-            SuggestedStartLocation = initialDirectory,
+            SuggestedStartLocation = await MapPickerStart(),
             FileTypeFilter =
             [
                 new FilePickerFileType("Hammer Map File") { Patterns = ["*.vmap"] },
@@ -574,9 +742,214 @@ public partial class MainWindow : Window
 
         if (files.Count > 0 && files[0].TryGetLocalPath() is { } file)
         {
-            SetMap(file);
-            SaveSettings(settings => settings.For(game).Map = file);
+            OpenMap(file);
         }
+    }
+
+    private void OpenMap(string file)
+    {
+        SetMap(file);
+        SaveSettings(settings => settings.For(game).Map = file);
+    }
+
+    // the folder of the map that's open, or else the game's addons
+    private async Task<IStorageFolder?> MapPickerStart()
+    {
+        if (Path.GetDirectoryName(mappath) is { } mapFolder && Directory.Exists(mapFolder))
+        {
+            return await StorageProvider.TryGetFolderFromPathAsync(mapFolder);
+        }
+
+        string[] addonDirectories = {
+            "csgo_addons",
+            "hlvr_addons",
+            "citadel_addons",
+            "dota_addons",
+            "testbed_addons",
+            "steamtours_addons"
+        };
+
+        foreach (string addonDir in addonDirectories)
+        {
+            string path = Path.Combine(Directory.GetParent(cs2dir!)!.Parent!.Parent!.FullName, "content", addonDir);
+            if (Directory.Exists(path))
+            {
+                return await StorageProvider.TryGetFolderFromPathAsync(path);
+            }
+        }
+
+        return null;
+    }
+
+    // makes a maplist.txt in the folder picked of every .vmap in it and the folders inside it them opens it
+    private async void OnOpenDirectory(object? sender, RoutedEventArgs e)
+    {
+        if (cs2dir == null)
+        {
+            await MessageDialog.ShowAsync(this, MessageKind.Warning, "Source2 Map Compiler", "Set the game path with Custom Path first.");
+            return;
+        }
+
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "Open Directory",
+            AllowMultiple = false,
+            SuggestedStartLocation = await MapPickerStart(),
+        });
+
+        if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } folder)
+        {
+            return;
+        }
+
+        var maps = MapList.Find(folder);
+
+        if (maps.Length == 0)
+        {
+            await MessageDialog.ShowAsync(this, MessageKind.Info, "Open Directory", $"There are no .vmap files in {folder}.");
+            return;
+        }
+
+        var list = Path.Combine(folder, MapList.FileName);
+
+        if (File.Exists(list) && !await MessageDialog.AskAsync(this, MessageKind.Warning, "Open Directory", $"There's already a {MapList.FileName} in {folder}. Replace it with the {maps.Length} map(s) found there?", "Replace"))
+        {
+            return;
+        }
+
+        try
+        {
+            MapList.Write(list, maps.Select(map => new ListedMap(map, true)));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            await MessageDialog.ShowAsync(this, MessageKind.Danger, "Open Directory", $"Could not write {list}: {exception.Message}");
+            return;
+        }
+
+        OpenMap(list);
+    }
+
+    // list of the maplist.txt
+    private List<ListedMap> mapListEntries = [];
+
+    //reads the maplist.txt and if its only one hides the ui list
+    private void LoadMapList(string? file)
+    {
+        mapListEntries = [];
+
+        if (IsTextFile(file))
+        {
+            var inFile = ReadListedMaps(file!);
+            var remembered = Remembered(() => MapPresets.Load(file!))?.Maps ?? [];
+            mapListEntries = MapList.Merge(inFile, remembered);
+        }
+
+        mapListCard.IsVisible = IsTextFile(file);
+        ShowMapList();
+
+        foreach (var row in mapListOnlyRows)
+        {
+            row.IsVisible = IsTextFile(file);
+        }
+    }
+
+    // one row for each map
+    private void ShowMapList()
+    {
+        mapListPanel.Children.Clear();
+
+        for (var i = 0; i < mapListEntries.Count; i++)
+        {
+            mapListPanel.Children.Add(MapListRow(i));
+        }
+
+        ShowMapListCount();
+    }
+
+    private void ShowMapListCount()
+    {
+        var enabled = mapListEntries.Count(map => map.Enabled);
+        mapListCount.Text = mapListEntries.Count == 0 ? "no maps" : $"{enabled} of {mapListEntries.Count} enabled";
+    }
+
+    private DockPanel MapListRow(int index)
+    {
+        var entry = mapListEntries[index];
+        var listFolder = Path.GetDirectoryName(mappath) ?? "";
+        var folder = Path.GetDirectoryName(entry.Path) ?? "";
+
+        // a path written by hand can be relative
+        var rooted = Path.IsPathRooted(entry.Path);
+        var exists = !rooted || File.Exists(entry.Path);
+        var shownFolder = rooted ? Path.GetRelativePath(listFolder, folder) : folder;
+
+        var name = new TextBlock { Text = Path.GetFileNameWithoutExtension(entry.Path), VerticalAlignment = VerticalAlignment.Center };
+        var where = new TextBlock { Classes = { "note" }, Margin = new Thickness(0), Text = exists ? shownFolder : "Not found" };
+
+        if (!exists)
+        {
+            where.Foreground = Brush("ErrorTextBrush");
+        }
+
+        var toggle = new ToggleSwitch { IsChecked = entry.Enabled, VerticalAlignment = VerticalAlignment.Center };
+        toggle.IsCheckedChanged += (_, _) =>
+        {
+            mapListEntries[index] = entry with { Enabled = toggle.IsChecked == true };
+            SaveMapList();
+        };
+        ToolTip.SetTip(toggle, "Build this map, or skip it");
+
+        var remove = new Button { Content = "Remove", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+        remove.Click += (_, _) =>
+        {
+            mapListEntries.RemoveAt(index);
+            SaveMapList();
+            ShowMapList();
+        };
+        ToolTip.SetTip(remove, "Take this map out of the map list");
+
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Children = { toggle, remove } };
+        DockPanel.SetDock(buttons, Dock.Right);
+
+        // a dot is the lists root
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { name } };
+        if (where.Text is not ("." or ""))
+        {
+            text.Children.Add(where);
+        }
+
+        var row = new DockPanel { Classes = { "stage" }, Margin = new Thickness(0, 2), Children = { buttons, text } };
+        ToolTip.SetTip(text, entry.Path);
+        return row;
+    }
+
+    // saves the edited maplists file based on what the user has removed
+    private void SaveMapList()
+    {
+        if (mappath is not { } list)
+        {
+            return;
+        }
+
+        try
+        {
+            MapList.Write(list, mapListEntries);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Log("(Source2MapCompiler) Could not write the map list " + list + ": " + exception.Message + "\n", LogKind.Error);
+        }
+
+        Remember(() =>
+        {
+            var stored = MapPresets.Load(list) ?? new MapPresets();
+            stored.Maps.Clear();
+            stored.Maps.AddRange(mapListEntries);
+            stored.Save(list);
+        });
+
+        ShowMapListCount();
     }
 
     // The map's path below its content folder, so content\csgo_addons\x\maps\x.vmap gives csgo_addons\x\maps\x.vmap. Null for
@@ -588,15 +961,26 @@ public partial class MainWindow : Window
             return null;
         }
 
-        for (var folder = Directory.GetParent(mappath); folder != null; folder = folder.Parent)
+        return BelowContent(mappath);
+    }
+
+    private static string? BelowContent(string map)
+    {
+        for (var folder = Directory.GetParent(map); folder != null; folder = folder.Parent)
         {
             if (folder.Name.Equals("content", StringComparison.OrdinalIgnoreCase))
             {
-                return Path.GetRelativePath(folder.FullName, mappath);
+                return Path.GetRelativePath(folder.FullName, map);
             }
         }
 
         return null;
+    }
+
+    // where resourcecompiler puts a map of a map list
+    private static string? CompiledPathFor(string map, string output)
+    {
+        return BelowContent(map) is { } below ? Path.Combine(output, Path.ChangeExtension(below, ".vpk")) : null;
     }
 
     // resourcecompiler puts what it builds under the output root at the map's path below the content folder, so
@@ -689,6 +1073,7 @@ public partial class MainWindow : Window
         Title = $"Source2 Map Compiler - {Path.GetFileNameWithoutExtension(file)}";
         button5.IsEnabled = true;
         UseMapPresets(Remembered(() => MapPresets.Load(file)));
+        LoadMapList(file);
         UpdateArgLabel();
     }
 
@@ -716,6 +1101,7 @@ public partial class MainWindow : Window
         Title = "Source2 Map Compiler";
         button5.IsEnabled = false;
         UseMapPresets(remembered?.Options);
+        LoadMapList(null);
         UpdateArgLabel();
     }
 
@@ -792,6 +1178,9 @@ public partial class MainWindow : Window
     // the control showing each option
     private readonly Dictionary<string, Control> optionControls = [];
 
+    // the rows of options that are only shown while a map list is open
+    private readonly List<Control> mapListOnlyRows = [];
+
     // each group's card, and the panel of its options that its switch greys out
     private readonly List<(OptionGroup Group, Border Card, Panel? Options)> cards = [];
 
@@ -819,6 +1208,7 @@ public partial class MainWindow : Window
     {
         values = CompileOptions.DefaultsFor(game);
         optionControls.Clear();
+        mapListOnlyRows.Clear();
         cards.Clear();
         leftColumn.Children.Clear();
         rightColumn.Children.Clear();
@@ -1167,6 +1557,25 @@ public partial class MainWindow : Window
                 };
                 break;
 
+            case OptionKind.Text:
+                var textBox = new TextBox { Name = option.Id, Text = (string)values[option.Id], VerticalAlignment = VerticalAlignment.Center };
+                // TextChanged comes in after a preset set the text, so only text that differs from the option was typed
+                textBox.TextChanged += (_, _) =>
+                {
+                    if ((textBox.Text ?? "") != (string)values[option.Id])
+                    {
+                        OnOptionChanged(option, textBox.Text ?? "");
+                    }
+                };
+                optionControls[option.Id] = textBox;
+
+                row = new StackPanel
+                {
+                    Margin = new Thickness(0, 4, 0, 4),
+                    Children = { new TextBlock { Classes = { "label" }, Text = option.Label, Margin = new Thickness(0, 0, 0, 4) }, textBox },
+                };
+                break;
+
             default:
                 var box = new CheckBox();
 
@@ -1192,6 +1601,13 @@ public partial class MainWindow : Window
 
         ToolTip.SetTip(row, option.Help);
         ToolTip.SetShowOnDisabled(row, true);
+
+        if (option.MapListOnly)
+        {
+            row.IsVisible = IsTextFile(mappath);
+            mapListOnlyRows.Add(row);
+        }
+
         return row;
     }
 
@@ -1246,6 +1662,9 @@ public partial class MainWindow : Window
                 break;
             case NumericUpDown number:
                 number.Value = (int)value;
+                break;
+            case TextBox textBox:
+                textBox.Text = (string)value;
                 break;
         }
 
@@ -1389,6 +1808,7 @@ public partial class MainWindow : Window
         {"labeltoolstatus", "Current tools status. resourcecompiler.exe must be present."},
         {"labeloverrideoutput", "Override map vpk output path."},
         {"labelopenvmap", "Open .vmap file."},
+        {"labelopendirectory", "Open a directory of .vmap files. (includes subfolders, can be edited in the list below)"},
         {"labelCompile", "Begin map compilation."},
     };
 
@@ -1466,6 +1886,22 @@ public partial class MainWindow : Window
             lines.ForEach(line => compile.Line(line.Text));
             compile.Partial(liveLine.Text);
             compileBar.Value = compile.Overall * 100;
+
+            if (compile.Map != shownMap)
+            {
+                var finished = shownMap;
+                shownMap = compile.Map;
+
+                // the last map never gets here, it gets the post compile step once the compile is done
+                RunPostCompileTaskForListed(CompileOptions.PostCompileEachMapTaskId, finished);
+
+                if (OperatingSystem.IsWindows())
+                {
+                    lightmapPreview?.NextMap();
+                }
+            }
+
+            mapProgressLabel.Text = ListProgressText();
             statusLabel.Text = $"{compile.Text}  ·  {progressClock.Elapsed:hh\\:mm\\:ss}";
         }
 

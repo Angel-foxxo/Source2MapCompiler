@@ -13,6 +13,7 @@ internal enum OptionKind
     Toggle, // a checkbox, or the switch in a group's header
     Choice, // one of a few values, all shown as buttons
     Threads, // a thread count, from one to all of them
+    Text, // a line of text typed into a box
 }
 
 internal sealed class CompileOption
@@ -44,6 +45,9 @@ internal sealed class CompileOption
 
     public Func<OptionValues, IEnumerable<string>> Flags { get; init; } = _ => [];
 
+    // only shown while a map list is open
+    public bool MapListOnly { get; init; }
+
     public object? DefaultFor(Game game)
     {
         return GameDefault(game) ?? Default ?? (Kind == OptionKind.Threads ? Environment.ProcessorCount : null);
@@ -64,6 +68,7 @@ internal sealed class CompileOption
             OptionKind.Toggle => text switch { "1" => true, "0" => false, _ => null },
             OptionKind.Choice => Choices.Contains(text) ? text : null,
             OptionKind.Threads => int.TryParse(text, CultureInfo.InvariantCulture, out var threads) && threads > 0 ? Math.Min(threads, Environment.ProcessorCount) : null,
+            OptionKind.Text => text,
             _ => null,
         };
     }
@@ -142,6 +147,9 @@ internal static class CompileOptions
     // set while Entities only is picked, which rebuilds the entities alone, so it replaces -world. It isn't an option of its
     // own, so it isn't kept with Custom or a profile
     public const string EntitiesOnlyId = "entitiesOnly";
+
+    public const string PostCompileTaskId = "postCompileTask";
+    public const string PostCompileEachMapTaskId = "postCompileEachMapTask";
 
     public static readonly OptionGroup[] Groups =
     [
@@ -251,6 +259,26 @@ internal static class CompileOptions
                 new() { Id = "vconsole", Label = "Print to VConsole", Help = "Print resourcecompiler data to VConsole (Default port 29000)", Default = false, Flags = o => o.On() ? ["-vconsole", "-vconport 29000"] : [] },
                 new() { Id = "compileStats", Label = "Print compile stats", Help = "Print VProf stats at the end of compilation.", Default = true, Flags = o => o.On() ? ["-resourcecompiler_log_compile_stats"] : [] },
                 new() { Id = "ignoreSchemaMismatches", Label = "Ignore schema mismatches", Help = "Ignore Schema mismatches.", Default = false, Folded = true, Flags = o => o.On() ? ["-danger_mode_ignore_schema_mismatches"] : [] },
+                // run by the app once a map is built, not given to resourcecompiler
+                new()
+                {
+                    Id = PostCompileTaskId,
+                    Label = "Run post compile step",
+                    Help = "Runs once the compile is done, for a map list after its last map. {vmap}, {vpk} and {mapname} are filled in with the maps path, the compiled .vpks path and the maps name. Put a path with spaces in ' ', like 'C:\\Tools\\upload.bat' {vpk}",
+                    Kind = OptionKind.Text,
+                    Default = "",
+                    Folded = true,
+                },
+                new()
+                {
+                    Id = PostCompileEachMapTaskId,
+                    Label = "Run post compile step after each map",
+                    Help = "Runs after each map of the map list but the last one, which gets the post compile step instead",
+                    Kind = OptionKind.Text,
+                    Default = "",
+                    Folded = true,
+                    MapListOnly = true,
+                },
             ],
         },
     ];
@@ -261,9 +289,11 @@ internal static class CompileOptions
         ("world", true), ("settlePhysics", true), ("surfaceEffects", true), ("deformables", false), ("debugVisGeometry", false),
         ("baseTileMeshOnly", false), ("navDebug", false), ("cpu", false), ("largeBlocks", true), ("compression", true),
         ("noiseRemoval", true), ("disableLighting", false), ("deterministicCharts", false), ("debugPathTrace", false), ("customData", false),
+        // the post compile steps belong to Custom and the profiles.. typing one moves to Custom
+        (PostCompileTaskId, ""), (PostCompileEachMapTaskId, ""),
     ];
 
-    // Options a preset leaves out keep their value, so the Compiler card is never touched
+    // Options a preset leaves out keep their value, so the Compiler card is never touched but for the post compile steps
     public static readonly Preset[] Presets =
     [
         new("Fast", "Only meant for quickly checking things that don't depend on graphics fidelity.", "Build the world and physics, without vis, nav, lighting or audio",

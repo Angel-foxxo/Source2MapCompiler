@@ -22,25 +22,54 @@
                 </StackPanel>
             </DockPanel>
 
-            <!-- the theme and the accent over it, applied and saved as they are picked -->
-            <Border Background="{DynamicResource ShadeBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="12">
-                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,12,Auto">
-                    <TextBlock Text="Theme" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{DynamicResource ContrastBrush}" />
-                    <ComboBox Grid.Column="1" Name="ThemeBox" Width="160" SelectionChanged="OnThemeChanged">
-                        <ComboBoxItem Content="System" />
-                        <ComboBoxItem Content="Light" />
-                        <ComboBoxItem Content="Dark" />
-                    </ComboBox>
-                    <StackPanel Grid.Row="2" VerticalAlignment="Center">
-                        <TextBlock Text="Accent" FontWeight="SemiBold" Foreground="{DynamicResource ContrastBrush}" />
-                        <TextBlock Text="The color for the window background gradient and highlights." TextWrapping="Wrap" Foreground="{DynamicResource ContrastSoftBrush}" />
+            <StackPanel Spacing="8">
+                <!-- the theme and the accent over it, applied and saved as they are picked -->
+                <Border Background="{DynamicResource ShadeBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="12">
+                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,12,Auto">
+                        <TextBlock Text="Theme" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{DynamicResource ContrastBrush}" />
+                        <ComboBox Grid.Column="1" Name="ThemeBox" Width="160" SelectionChanged="OnThemeChanged">
+                            <ComboBoxItem Content="System" />
+                            <ComboBoxItem Content="Light" />
+                            <ComboBoxItem Content="Dark" />
+                        </ComboBox>
+                        <StackPanel Grid.Row="2" VerticalAlignment="Center">
+                            <TextBlock Text="Accent" FontWeight="SemiBold" Foreground="{DynamicResource ContrastBrush}" />
+                            <TextBlock Text="The color for the window background gradient and highlights." TextWrapping="Wrap" Foreground="{DynamicResource ContrastSoftBrush}" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <ColorPicker Name="AccentPicker" Width="96" IsAlphaEnabled="False" IsAlphaVisible="False" ColorChanged="OnAccentChanged" />
+                            <Button Name="AccentReset" Content="Reset" Click="OnAccentReset" ToolTip.Tip="Back to the theme's own accent" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- linux only -->
+                <Border Name="ProtonCard" IsVisible="False" Background="{DynamicResource ShadeBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="12">
+                    <StackPanel Spacing="12">
+                        <StackPanel>
+                            <TextBlock Text="Proton" FontWeight="SemiBold" Foreground="{DynamicResource ContrastBrush}" />
+                            <TextBlock Text="The Proton resourcecompiler runs through." TextWrapping="Wrap" Foreground="{DynamicResource ContrastSoftBrush}" />
+                            <DockPanel Margin="0,4,0,0">
+                                <Button DockPanel.Dock="Right" Content="Browse" Margin="4,0,0,0" Click="OnBrowseProton" />
+                                <ComboBox Name="ProtonBox" HorizontalAlignment="Stretch" SelectionChanged="OnProtonPicked" />
+                            </DockPanel>
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="Wine prefix" FontWeight="SemiBold" Foreground="{DynamicResource ContrastBrush}" />
+                            <TextBlock Text="The prefix it runs in. Empty uses the games own in steamapps/compatdata by appid" TextWrapping="Wrap" Foreground="{DynamicResource ContrastSoftBrush}" />
+                            <DockPanel Margin="0,4,0,0">
+                                <Button DockPanel.Dock="Right" Content="Browse" Margin="4,0,0,0" Click="OnBrowsePrefix" />
+                                <TextBox Name="PrefixBox" PlaceholderText="steamapps/compatdata/&lt;app id&gt;" LostFocus="OnProtonChanged" />
+                            </DockPanel>
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="Environment variables" FontWeight="SemiBold" Foreground="{DynamicResource ContrastBrush}" />
+                            <TextBlock Text="Set for the compile, NAME=value separated by spaces." TextWrapping="Wrap" Foreground="{DynamicResource ContrastSoftBrush}" />
+                            <TextBox Name="EnvironmentBox" Margin="0,4,0,0" PlaceholderText="NAME=value" LostFocus="OnProtonChanged" />
+                        </StackPanel>
                     </StackPanel>
-                    <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                        <ColorPicker Name="AccentPicker" Width="96" IsAlphaEnabled="False" IsAlphaVisible="False" ColorChanged="OnAccentChanged" />
-                        <Button Name="AccentReset" Content="Reset" Click="OnAccentReset" ToolTip.Tip="Back to the theme's own accent" />
-                    </StackPanel>
-                </Grid>
-            </Border>
+                </Border>
+            </StackPanel>
         </DockPanel>
     </Panel>
 </Window>

@@ -1,5 +1,6 @@
 using System.Globalization;
 using Avalonia;
+using Avalonia.Media;
 
 namespace Source2MapCompiler;
 
@@ -20,7 +21,7 @@ public static class Program
     // Avalonia configuration, don't remove; also used by visual designer.
     public static AppBuilder BuildAvaloniaApp()
     {
-        return AppBuilder.Configure<App>()
+        var builder = AppBuilder.Configure<App>()
             .UsePlatformDetect()
 #if DEBUG
             .WithDeveloperTools()
@@ -30,5 +31,13 @@ public static class Program
             // floats plus its mipmaps, so without this Skia keeps throwing out everything else to stay under its budget
             .With(new SkiaOptions { MaxGpuResourceSizeBytes = 1024L * 1024 * 1024 })
             .LogToTrace();
+
+        // On Linux Skia doesnt use the fontconfig
+        if (!OperatingSystem.IsWindows())
+        {
+            builder = builder.With(new FontManagerOptions { DefaultFamilyName = "fonts:Inter#Inter" });
+        }
+
+        return builder;
     }
 }

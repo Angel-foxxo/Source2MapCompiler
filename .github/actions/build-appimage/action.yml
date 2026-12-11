@@ -1,0 +1,78 @@
+name: Build AppImage
+description: |
+  Build artifacts/Source2MapCompiler-linux-x64.AppImage
+
+runs:
+  using: composite
+  steps:
+  - name: Install appimagetool and ImageMagick
+    shell: bash
+    run: |
+      set -eux
+      sudo apt-get update
+      sudo apt-get install -y imagemagick
+      curl -fsSL -o "$RUNNER_TEMP/appimagetool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+      chmod +x "$RUNNER_TEMP/appimagetool"
+
+  - name: Publish
+    shell: bash
+    run: |
+      set -eux
+      dotnet publish Source2MapCompiler/Source2MapCompiler.csproj \
+        --configuration Release \
+        --runtime linux-x64 \
+        --self-contained true \
+        --output artifacts/AppDir/usr/bin \
+        -p:PublishSingleFile=false \
+        -p:PublishReadyToRun=true \
+        -p:PublishReadyToRunEmitSymbols=false \
+        -p:PublishTrimmed=true \
+        -p:TrimmerRemoveSymbols=true \
+        -p:DebugType=none \
+        -p:DebugSymbols=false \
+        -p:InvariantGlobalization=true \
+        -p:PathMap="$GITHUB_WORKSPACE=."
+
+      rm -f artifacts/AppDir/usr/bin/libcoreclrtraceptprovider.so
+
+  - name: Create AppDir
+    shell: bash
+    run: |
+      set -eux
+      appdir=artifacts/AppDir
+      icons="$appdir/usr/share/icons/hicolor/256x256/apps"
+      mkdir -p "$appdir/usr/share/applications" "$icons"
+
+      convert "Source2MapCompiler/assets/icon.ico[5]" "$icons/source2mapcompiler.png"
+      cp "$icons/source2mapcompiler.png" "$appdir/"
+      ln -sf source2mapcompiler.png "$appdir/.DirIcon"
+
+      cat > "$appdir/source2mapcompiler.desktop" << 'EOF'
+      [Desktop Entry]
+      Type=Application
+      Name=Source2 Map Compiler
+      Comment=A GUI for resourcecompiler with the same options as Hammer for compiling maps
+      Exec=Source2MapCompiler
+      Icon=source2mapcompiler
+      Terminal=false
+      Categories=Development;Game;
+      EOF
+
+      cp "$appdir/source2mapcompiler.desktop" "$appdir/usr/share/applications/"
+
+      cat > "$appdir/AppRun" << 'EOF'
+      #!/bin/sh
+      here="$(dirname "$(readlink -f "$0")")"
+      exec "$here/usr/bin/Source2MapCompiler" "$@"
+      EOF
+
+      chmod +x "$appdir/AppRun" "$appdir/usr/bin/Source2MapCompiler"
+      chmod -R a+rX "$appdir"
+
+  - name: Pack AppImage
+    shell: bash
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: 1
+      ARCH: x86_64
+    run: |
+      "$RUNNER_TEMP/appimagetool" --no-appstream artifacts/AppDir artifacts/Source2MapCompiler-linux-x64.AppImage
