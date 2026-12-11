@@ -63,10 +63,22 @@ jobs:
         git push origin "v${VERSION}"
 
   build:
-    name: windows-latest
+    name: ${{ matrix.os }}
     needs: tag
-    # resourcecompiler only runs on Windows, so the app is only built for it
-    runs-on: windows-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # each platform builds on its own runner
+        include:
+        - os: windows-latest
+          platform: windows-x64
+          output: Source2MapCompiler/bin/Release/win-x64/publish
+        - os: ubuntu-latest
+          platform: linux-x64
+          output: artifacts/Source2MapCompiler-linux-x64.AppImage
+
+    runs-on: ${{ matrix.os }}
 
     steps:
     - uses: actions/checkout@v7
@@ -78,13 +90,18 @@ jobs:
       run: dotnet build --configuration Release Source2MapCompiler.slnx
 
     - name: Publish Source2MapCompiler
+      if: matrix.os == 'windows-latest'
       run: dotnet publish --configuration Release --runtime win-x64 Source2MapCompiler/Source2MapCompiler.csproj
+
+    - name: Build AppImage
+      if: matrix.os == 'ubuntu-latest'
+      uses: ./.github/actions/build-appimage
 
     - name: Upload Source2MapCompiler
       uses: actions/upload-artifact@v7
       with:
-        name: Source2MapCompiler-windows-x64
-        path: Source2MapCompiler/bin/Release/win-x64/publish
+        name: Source2MapCompiler-${{ matrix.platform }}
+        path: ${{ matrix.output }}
 
   publish:
     name: Publish
@@ -95,18 +112,18 @@ jobs:
       contents: write # create the release
 
     steps:
-    # a single artifact is extracted straight into the path, without a folder of its own
+    # each artifact is extracted into a folder named after it
     - name: Download artifacts
       uses: actions/download-artifact@v8
       with:
-        name: Source2MapCompiler-windows-x64
         path: artifacts
 
     - name: Create release files
       run: |
        set -eux
        mkdir release
-       zip -9j release/Source2MapCompiler-windows-x64.zip artifacts/*
+       zip -9j release/Source2MapCompiler-windows-x64.zip artifacts/Source2MapCompiler-windows-x64/*
+       cp artifacts/Source2MapCompiler-linux-x64/Source2MapCompiler-linux-x64.AppImage release/
 
     - name: Display structure of archived files
       run: ls -Rl

@@ -1,4 +1,6 @@
 using System.IO;
+using System.Linq;
+using System.Runtime.Versioning;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -17,6 +19,8 @@ public partial class SettingsWindow : Window
     /// <summary>Whether the accent picker is being set from the settings, which is not a pick to save.</summary>
     private bool showingAccent;
 
+    private bool showingProton;
+
     public SettingsWindow()
     {
         InitializeComponent();
@@ -31,6 +35,11 @@ public partial class SettingsWindow : Window
             // the choice is shown before its handler is wired to changes, so showing it does not save it
             ThemeBox.SelectedIndex = (int)settings.Theme;
             ShowAccent();
+
+            if (OperatingSystem.IsLinux())
+            {
+                ShowProton();
+            }
 
             if (settings.SavedByNewerApp)
             {
@@ -87,6 +96,114 @@ public partial class SettingsWindow : Window
         App.ApplyAccent(null);
         ShowAccent();
         SaveSettings();
+    }
+
+    // linux only proton settings
+    [SupportedOSPlatform("linux")]
+    private void ShowProton()
+    {
+        ProtonCard.IsVisible = true;
+        showingProton = true;
+
+        var automatic = Proton.Default() is { } found ? $"Automatic ({found.Name})" : "Automatic (no Proton found)";
+
+        ProtonBox.Items.Add(ProtonItem(automatic, null));
+
+        foreach (var proton in Proton.Installed())
+        {
+            ProtonBox.Items.Add(ProtonItem(proton.Name, proton.Path));
+        }
+
+        ProtonBox.SelectedItem = ListedProton(settings.ProtonPath) ?? (settings.ProtonPath is { } other ? AddProton(other) : ProtonBox.Items[0]);
+        PrefixBox.Text = settings.ProtonPrefix;
+        EnvironmentBox.Text = settings.ProtonEnvironment ?? Proton.DefaultEnvironment;
+        showingProton = false;
+    }
+
+    private static ComboBoxItem ProtonItem(string name, string? path)
+    {
+        var item = new ComboBoxItem { Content = name, Tag = path };
+
+        if (path != null)
+        {
+            ToolTip.SetTip(item, path);
+        }
+
+        return item;
+    }
+
+    private ComboBoxItem? ListedProton(string? path)
+    {
+        return path == null ? null : ProtonBox.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string?)item.Tag == path);
+    }
+
+    private ComboBoxItem AddProton(string path)
+    {
+        var item = ProtonItem(Path.GetFileName(Path.GetDirectoryName(path)) ?? path, path);
+
+        ProtonBox.Items.Add(item);
+
+        return item;
+    }
+
+    private void OnProtonPicked(object? sender, SelectionChangedEventArgs e)
+    {
+        if (!showingProton)
+        {
+            OnProtonChanged(sender, e);
+        }
+    }
+
+    private void OnProtonChanged(object? sender, RoutedEventArgs e)
+    {
+        var path = (ProtonBox.SelectedItem as ComboBoxItem)?.Tag as string;
+        var prefix = Blank(PrefixBox.Text);
+        var environment = EnvironmentBox.Text?.Trim() ?? "";
+
+        if (path == settings.ProtonPath && prefix == settings.ProtonPrefix && environment == (settings.ProtonEnvironment ?? Proton.DefaultEnvironment))
+        {
+            return;
+        }
+
+        settings.ProtonPath = path;
+        settings.ProtonPrefix = prefix;
+        settings.ProtonEnvironment = environment == Proton.DefaultEnvironment ? null : environment;
+
+        SaveSettings();
+    }
+
+    private async void OnBrowseProton(object? sender, RoutedEventArgs e)
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Select the proton script",
+            AllowMultiple = false,
+        });
+
+        if (files.Count > 0 && files[0].TryGetLocalPath() is { } file)
+        {
+            ProtonBox.SelectedItem = ListedProton(file) ?? AddProton(file);
+        }
+    }
+
+    private async void OnBrowsePrefix(object? sender, RoutedEventArgs e)
+    {
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "Select the Wine prefix",
+            AllowMultiple = false,
+        });
+
+        if (folders.Count > 0 && folders[0].TryGetLocalPath() is { } folder)
+        {
+            PrefixBox.Text = folder;
+            OnProtonChanged(sender, e);
+        }
+    }
+
+    private static string? Blank(string? text)
+    {
+        return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
     }
 
     /// <summary>Saves the settings, or says why it could not.</summary>

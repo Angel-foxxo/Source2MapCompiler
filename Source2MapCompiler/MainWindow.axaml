@@ -312,7 +312,7 @@
                                 <ListBox Name="presetList" Classes="segmented" Margin="0,8,0,0">
                                     <ListBox.ItemsPanel>
                                         <ItemsPanelTemplate>
-                                            <UniformGrid Columns="5" />
+                                            <UniformGrid Columns="5" RowSpacing="4" />
                                         </ItemsPanelTemplate>
                                     </ListBox.ItemsPanel>
                                     <ListBox.Styles>

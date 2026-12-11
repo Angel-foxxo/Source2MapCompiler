@@ -26,6 +26,9 @@ public sealed class AppSettings
     private const string GameKey = "game";
     private const string CustomGamesKey = "customgames";
     private const string GamesKey = "games";
+    private const string ProtonKey = "proton";
+    private const string ProtonPrefixKey = "protonprefix";
+    private const string ProtonEnvironmentKey = "protonenvironment";
 
     /// <summary>Where the settings are kept, under the user's application data folder: %AppData% on Windows, ~/.config on Linux.</summary>
     public static string FilePath { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Source2MapCompiler", FileName);
@@ -50,6 +53,11 @@ public sealed class AppSettings
 
     // the folders of the games picked with Custom path, which Steam doesn't know of
     public List<string> CustomGames { get; } = [];
+
+    // Linux only
+    public string? ProtonPath { get; set; }
+    public string? ProtonPrefix { get; set; }
+    public string? ProtonEnvironment { get; set; }
 
     // what's remembered for each game, by its name
     private readonly Dictionary<string, GameSettings> games = new(StringComparer.OrdinalIgnoreCase);
@@ -90,6 +98,10 @@ public sealed class AppSettings
             settings.GameFolder = folder;
         }
 
+        settings.ProtonPath = Text(settings.data, ProtonKey);
+        settings.ProtonPrefix = Text(settings.data, ProtonPrefixKey);
+        settings.ProtonEnvironment = settings.data.TryGetValue(ProtonEnvironmentKey, out var environment) && !environment.IsCollection ? (string)environment : null;
+
         if (settings.data.TryGetValue(CustomGamesKey, out var custom) && custom.IsCollection)
         {
             settings.CustomGames.AddRange(custom.Children.Where(c => !c.Value.IsCollection).Select(c => (string)c.Value).Where(f => f.Length > 0));
@@ -123,6 +135,19 @@ public sealed class AppSettings
             saved.Add(GameKey, GameFolder);
         }
 
+        foreach (var (key, value) in new[] { (ProtonKey, ProtonPath), (ProtonPrefixKey, ProtonPrefix) })
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                saved.Add(key, value);
+            }
+        }
+
+        if (ProtonEnvironment != null)
+        {
+            saved.Add(ProtonEnvironmentKey, ProtonEnvironment);
+        }
+
         if (CustomGames.Count > 0)
         {
             var custom = KVObject.Collection();
@@ -146,7 +171,7 @@ public sealed class AppSettings
 
         foreach (var child in data.Children)
         {
-            if (child.Key is not (VersionKey or ThemeKey or AccentKey or GameKey or CustomGamesKey or GamesKey))
+            if (child.Key is not (VersionKey or ThemeKey or AccentKey or GameKey or CustomGamesKey or GamesKey or ProtonKey or ProtonPrefixKey or ProtonEnvironmentKey))
             {
                 saved.Add(child.Key, child.Value);
             }
@@ -174,6 +199,12 @@ public sealed class AppSettings
         }
 
         return settings;
+    }
+
+    // null when its not there or empty
+    private static string? Text(KVObject data, string key)
+    {
+        return data.TryGetValue(key, out var value) && !value.IsCollection && (string)value is { Length: > 0 } text ? text : null;
     }
 
     /// <summary>The version as major, minor and patch, the way it is written and compared, whatever parts it came with.</summary>
